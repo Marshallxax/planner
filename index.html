@@ -100,6 +100,13 @@ details.donebox summary{cursor:pointer;color:var(--mute);font-size:14px;padding:
 .swc.on{border-color:var(--ink);box-shadow:inset 0 0 0 2px var(--bg)}
 .notif{margin:26px 0 40px;padding:16px;border-radius:16px;background:var(--page);font-size:15px}
 .notif p{margin:0 0 10px}
+.acct{margin:26px 0 0;padding:14px 16px;border-radius:16px;background:var(--page);font-size:15px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.auth{max-width:640px;margin:22px auto 0;padding:18px;border-radius:18px;border:1.5px solid var(--line);background:var(--card)}
+.auth h2{font-size:20px;margin:0 0 4px;font-weight:800}
+.auth p{margin:0 0 12px;color:var(--mute);font-size:15px}
+.auth .row{display:flex;gap:8px;flex-wrap:wrap}
+.auth input{flex:1 1 200px}
+.auth .err{color:var(--red);font-size:14px;margin:10px 0 0;min-height:1em}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:12px;padding:10px 12px 10px 16px;display:none;gap:12px;align-items:center;z-index:20;max-width:calc(100% - 32px);font-size:15px}
 .toast.show{display:flex}
 .toast button{background:none;border:0;color:var(--sun);font-weight:700;cursor:pointer;min-height:36px}
@@ -139,6 +146,20 @@ details.donebox summary{cursor:pointer;color:var(--mute);font-size:14px;padding:
 </header>
 
 <main class="wrap">
+  <form class="auth hide" id="auth" autocomplete="on">
+    <h2>Синхронизация</h2>
+    <p>Войдите, и задачи будут одинаковыми на телефоне и компьютере. Аккаунт один на все устройства.</p>
+    <div class="row">
+      <input type="email" id="a-email" placeholder="Почта" autocomplete="email" required>
+      <input type="password" id="a-pass" placeholder="Пароль (от 6 символов)" autocomplete="current-password" required minlength="6">
+    </div>
+    <div class="actions" style="justify-content:flex-start">
+      <button class="btn" type="submit" id="a-login">Войти</button>
+      <button class="btn ghost" type="button" id="a-signup">Создать аккаунт</button>
+      <button class="mini" type="button" id="a-reset">Забыли пароль?</button>
+    </div>
+    <p class="err" id="a-err"></p>
+  </form>
   <nav class="tabs" role="tablist">
     <button class="tab on" data-tab="tasks" role="tab">Задачи</button>
     <button class="tab" data-tab="habits" role="tab">Привычки</button>
@@ -169,10 +190,12 @@ details.donebox summary{cursor:pointer;color:var(--mute);font-size:14px;padding:
     <p style="color:var(--mute);font-size:14px">Если удалить сферу, её задачи не пропадут, а перейдут в «Без сферы».</p>
   </section>
 
+  <div class="acct hide" id="acct"><span id="acct-t"></span><span id="acct-b"></span></div>
   <div class="notif" id="notif"><p id="ntext">Синхронизация и уведомления подключаются…</p><div id="nbtns" class="chips"></div></div>
 </main>
 <div class="toast" id="toast"><span id="tmsg"></span><button id="tundo">Вернуть</button></div>
 
+<script src="firebase-config.js"></script>
 <script>
 {
 const COLORS=["#2f6bff","#00a3a3","#ff5a36","#c79200","#8a4dff","#e0368c","#2e9e4f","#5d6378"];
@@ -384,17 +407,62 @@ async function showNotifyState(){
   }
   if(!window.claude&&webN()){
     notifyOn=Notification.permission==="granted";
-    if(notifyOn)setSync("Задачи хранятся на этом устройстве. Уведомления включены — приходят, пока планер открыт или свёрнут.");
+    if(notifyOn)setSync("Уведомления включены — приходят, пока планер открыт или свёрнут.");
     else if(Notification.permission==="denied")setSync("Уведомления запрещены в настройках браузера — разрешите их для этого сайта.");
-    else{setSync("Задачи хранятся на этом устройстве. Включите уведомления, чтобы планер напоминал о сроках и привычках.");btns.innerHTML=`<button class="btn" data-act="notify">Включить уведомления</button>`}
+    else{setSync("Включите уведомления, чтобы планер напоминал о сроках и привычках.");btns.innerHTML=`<button class="btn" data-act="notify">Включить уведомления</button>`}
     return;
   }
-  if(!window.claude){setSync("Задачи хранятся на этом устройстве. На iPhone добавьте планер на экран «Домой» через «Поделиться», тогда он откроется как приложение.");return}
+  if(!window.claude){setSync("На iPhone добавьте планер на экран «Домой» через «Поделиться», тогда он откроется как приложение.");return}
   let st="unavailable";try{st=desktop?await desktop.install.state():"unavailable"}catch(e){}
   const sync=ref?"Задачи сохраняются в облаке и одинаковы на телефоне и компьютере. ":"Задачи сохраняются на этом устройстве. ";
   if(st==="available"){setSync(sync+"Чтобы получать уведомления, установите планер как программу на компьютер.");btns.innerHTML=`<button class="btn" data-act="install">Установить как программу</button>`}
   else if(st==="installed")setSync(sync+"Программа уже установлена на этом компьютере — уведомления приходят из неё.");
   else setSync(sync+"Уведомления работают в версии-программе: откройте эту страницу в приложении Claude на компьютере и установите её.");
+}
+
+/* ---------- sync ---------- */
+let unsub=null;
+function norm(x){x.spheres=x.spheres||[];x.tasks=x.tasks||[];x.habits=x.habits||[];return x}
+function merge(remote,local){
+  const m=norm(JSON.parse(JSON.stringify(remote)));
+  for(const k of ["spheres","tasks","habits"]){const ids=new Set(m[k].map(i=>i.id));for(const it of local[k]||[])if(!ids.has(it.id))m[k].push(it)}
+  delete m.sample;return m;
+}
+function setAcct(t,btn){$("#acct").classList.remove("hide");$("#acct-t").textContent=t;$("#acct-b").innerHTML=btn||""}
+function attach(r){
+  if(unsub)unsub();ref=r;dirty=false;lastJson="";let first=true;
+  const tm=setTimeout(()=>setAcct("Облако пока недоступно — работаю с копией на этом устройстве."),10000);
+  unsub=r.onSnapshot(snap=>{
+    if(!snap.metadata.fromCache)clearTimeout(tm);
+    if(snap.metadata.hasPendingWrites)return;
+    const has=snap.exists&&!(snap.data().sample&&snap.data().sv!==2);
+    if(has){
+      const body=norm(JSON.parse(JSON.stringify(snap.data()))),j=JSON.stringify(body);
+      if(first){first=false;const m=S.sample||!touched?body:merge(body,S);S=m;lastJson=j;try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}render();if(JSON.stringify(m)!==j){touched=true;dirty=true;flush()}return}
+      if(j!==lastJson&&!dirty){lastJson=j;S=body;try{localStorage.setItem(LS,j)}catch(e){}render()}
+    }else if(!snap.metadata.fromCache){first=false;if(touched){dirty=true;flush()}}
+  },()=>{clearTimeout(tm);setAcct("Облако недоступно — данные остаются на этом устройстве.")});
+}
+const AUTH_ERR={"auth/invalid-credential":"Неверная почта или пароль.","auth/wrong-password":"Неверная почта или пароль.","auth/user-not-found":"Такого аккаунта нет — нажмите «Создать аккаунт».","auth/email-already-in-use":"Аккаунт с этой почтой уже есть — нажмите «Войти».","auth/weak-password":"Пароль должен быть не короче 6 символов.","auth/invalid-email":"Проверьте адрес почты.","auth/network-request-failed":"Нет интернета. Попробуйте ещё раз.","auth/too-many-requests":"Слишком много попыток. Подождите немного."};
+const loadJs=src=>new Promise((ok,no)=>{const x=document.createElement("script");x.src=src;x.onload=ok;x.onerror=no;document.head.appendChild(x)});
+async function startFirebase(cfg){
+  const V="https://www.gstatic.com/firebasejs/10.12.2/";
+  try{for(const f of ["firebase-app-compat.js","firebase-auth-compat.js","firebase-firestore-compat.js"])await loadJs(V+f)}
+  catch(e){setAcct("Не удалось подключиться к облаку — нет интернета. Задачи сохраняются на этом устройстве.");return}
+  firebase.initializeApp(cfg);
+  const auth=firebase.auth(),fs=firebase.firestore();
+  try{await fs.enablePersistence({synchronizeTabs:true})}catch(e){}
+  const err=e=>{$("#a-err").textContent=AUTH_ERR[e&&e.code]||"Не получилось: "+((e&&e.message)||"ошибка")};
+  const creds=()=>[$("#a-email").value.trim(),$("#a-pass").value];
+  $("#auth").addEventListener("submit",e=>{e.preventDefault();$("#a-err").textContent="";auth.signInWithEmailAndPassword(...creds()).catch(err)});
+  $("#a-signup").onclick=()=>{if(!$("#auth").reportValidity())return;$("#a-err").textContent="";auth.createUserWithEmailAndPassword(...creds()).catch(err)};
+  $("#a-reset").onclick=()=>{const em=$("#a-email").value.trim();if(!em){$("#a-err").textContent="Впишите почту, и мы пришлём ссылку для нового пароля.";return}auth.sendPasswordResetEmail(em).then(()=>{$("#a-err").textContent="Письмо со ссылкой отправлено на "+em}).catch(err)};
+  auth.onAuthStateChanged(u=>{
+    if(u){$("#auth").classList.add("hide");attach(fs.collection("planners").doc(u.uid));
+      setAcct("Синхронизация включена · "+(u.email||""),`<button class="mini" data-act="logout">Выйти</button>`)}
+    else{if(unsub)unsub();unsub=null;ref=null;$("#auth").classList.remove("hide");setAcct("Синхронизация выключена — задачи сохраняются только на этом устройстве.")}
+  });
+  document.addEventListener("click",e=>{if(e.target.closest("[data-act=logout]"))auth.signOut()});
 }
 
 /* ---------- boot ---------- */
@@ -403,22 +471,13 @@ render();
 setInterval(()=>{tick();if(tab==="tasks")renderHeader()},30000);
 (async()=>{
   try{
-    const c=window.claude;if(!c||!c.use){showNotifyState();return}
+    const c=window.claude;
+    if(!c||!c.use){showNotifyState();if(window.FIREBASE_CONFIG&&window.FIREBASE_CONFIG.apiKey)startFirebase(window.FIREBASE_CONFIG);return}
     const [d,u,dk]=await Promise.all([c.use("db"),c.use("user"),c.use("desktop")]);
     desktop=dk;
     if(desktop&&desktop.app)desktop.app.dock.setIcon(drawIcon()).catch(()=>{});
     const id=d&&u?await u.id():null;
-    if(d&&id){
-      db=d;ref=db.collection("data/users/"+id).doc("planner");
-      const tm=setTimeout(()=>setSync("Облако пока недоступно — работаю с копией на этом устройстве."),10000);
-      ref.onSnapshot(snap=>{
-        if(!snap.metadata.fromCache)clearTimeout(tm);
-        if(snap.metadata.hasPendingWrites)return;
-        if(snap.exists){const body=snap.data(),j=JSON.stringify(body);if(j!==lastJson&&!dirty&&!(body.sample&&body.sv!==2)){lastJson=j;S=JSON.parse(j);S.spheres=S.spheres||[];S.tasks=S.tasks||[];S.habits=S.habits||[];try{localStorage.setItem(LS,j)}catch(e){}render()}}
-        else if(!snap.metadata.fromCache&&touched){dirty=true;flush()}
-      },()=>{clearTimeout(tm);setSync("Облако недоступно — данные остаются на этом устройстве.")});
-      if(dirty)flush();
-    }
+    if(d&&id){db=d;attach(db.collection("data/users/"+id).doc("planner"))}
     showNotifyState();tick();
   }catch(e){showNotifyState()}
 })();
